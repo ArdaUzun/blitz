@@ -19,7 +19,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
+use crate::{CustomWidgetSceneMap, PLACEHOLDER_COLOR, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -1133,16 +1133,25 @@ impl ElementCx<'_, '_> {
                 };
             }
 
-            // Render text
+            // Render text: the value, or the placeholder while the value is empty.
+            let (editor, brush_override) = match input_data.placeholder.as_deref() {
+                Some(placeholder) if input_data.placeholder_shown() => {
+                    (placeholder, Some(PLACEHOLDER_COLOR))
+                }
+                _ => (&*input_data.editor, None),
+            };
+            let Some(layout) = editor.try_layout() else {
+                return;
+            };
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override,
                 },
                 self.node.id,
                 &mut draw_text_context,

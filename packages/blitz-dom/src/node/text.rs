@@ -31,6 +31,9 @@ pub struct TextInputData {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// The `placeholder` attribute's text, laid out with the input's font. It is painted
+    /// while the value is empty. `None` when the element has no (or an empty) placeholder.
+    pub placeholder: Option<Box<parley::PlainEditor<TextBrush>>>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -49,21 +52,48 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
+            placeholder: None,
         }
     }
 
+    /// The editor and the placeholder's layout, which share scale and wrap width.
+    fn editors_mut(&mut self) -> impl Iterator<Item = &mut parley::PlainEditor<TextBrush>> {
+        std::iter::once(&mut *self.editor).chain(self.placeholder.as_deref_mut())
+    }
+
     pub(crate) fn set_scale(&mut self, scale: f32) {
-        self.editor.set_scale(scale);
-        if let Some(width) = self.wrap_width {
-            self.editor.set_width(Some(width * scale));
+        let wrap_width = self.wrap_width;
+        for editor in self.editors_mut() {
+            editor.set_scale(scale);
+            if let Some(width) = wrap_width {
+                editor.set_width(Some(width * scale));
+            }
         }
     }
 
     /// Sets the editor's wrap width in CSS pixels.
     pub(crate) fn set_wrap_width(&mut self, width: Option<f32>) {
         self.wrap_width = width;
-        self.editor
-            .set_width(width.map(|width| width * self.editor.get_scale()));
+        for editor in self.editors_mut() {
+            let scale = editor.get_scale();
+            editor.set_width(width.map(|width| width * scale));
+        }
+    }
+
+    /// Lays out the value's text and the placeholder's.
+    pub(crate) fn refresh_layouts(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        for editor in self.editors_mut() {
+            editor.refresh_layout(font_ctx, layout_ctx);
+        }
+    }
+
+    /// The placeholder is shown: the element has one and the value is empty.
+    pub fn placeholder_shown(&self) -> bool {
+        self.placeholder.is_some() && self.editor.raw_text().is_empty()
     }
 
     /// Returns the CSS-pixel offset that centers a single line in the content box.

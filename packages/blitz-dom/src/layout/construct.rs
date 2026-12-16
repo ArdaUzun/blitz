@@ -25,7 +25,7 @@ use crate::{
     },
     node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
     qual_name,
-    text::parley::stylo_to_parley,
+    text::parley::{TextBrush, stylo_to_parley},
     traversal::iter_children_and_pseudos,
 };
 
@@ -924,6 +924,15 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     } else {
         node.attr(local_name!("value")).unwrap_or("").to_string()
     };
+    let placeholder = node
+        .attr(local_name!("placeholder"))
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            // Line breaks in the attribute are stripped (HTML: the placeholder attribute).
+            text.chars()
+                .filter(|c| !matches!(c, '\n' | '\r'))
+                .collect::<String>()
+        });
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
@@ -943,10 +952,46 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         unreachable!();
     };
 
+    // The placeholder is laid out like the value, with the input's own font.
+    match placeholder {
+        Some(text) => {
+            let editor = text_input_data
+                .placeholder
+                .get_or_insert_with(|| Box::new(parley::PlainEditor::new(16.0)));
+            if editor.raw_text() != text {
+                editor.set_text(&text);
+            }
+        }
+        None => text_input_data.placeholder = None,
+    }
+
     text_input_data.set_scale(doc.viewport.scale());
     text_input_data.set_wrap_width(None);
-    let editor = &mut text_input_data.editor;
+    set_editor_style(
+        &mut text_input_data.editor,
+        &parley_style,
+        alignment,
+        base_direction,
+    );
+    if let Some(editor) = text_input_data.placeholder.as_deref_mut() {
+        set_editor_style(editor, &parley_style, alignment, base_direction);
+    }
 
+    // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
+    // layout knows its width.
+    if !is_multiline {
+        text_input_data.refresh_layouts(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+    }
+}
+
+/// Gives a text input's editor the input's computed text style.
+fn set_editor_style(
+    editor: &mut parley::PlainEditor<TextBrush>,
+    parley_style: &parley::TextStyle<'static, 'static, TextBrush>,
+    alignment: parley::layout::Alignment,
+    base_direction: parley::BaseDirection,
+) {
+    let parley_style = parley_style.clone();
     let styles = editor.edit_styles();
     styles.retain(|_| false);
     styles.insert(StyleProperty::FontFamily(parley_style.font_family));
@@ -968,12 +1013,6 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     styles.insert(StyleProperty::Brush(parley_style.brush));
     editor.set_alignment(alignment);
     editor.set_base_direction(base_direction);
-
-    // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
-    // layout knows its width.
-    if !is_multiline {
-        editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
-    }
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
@@ -1090,5 +1129,79 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             }
             NodeData::Document(_) => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    /// `<input>`s with the given attributes in a body, laid out. The HTML parser lives in
+    /// blitz-html (a circular dev-dependency), so the tree is built by hand.
+    fn inputs(attributes: &[&[(&str, &str)]]) -> (BaseDocument, Vec<crate::NodeId>) {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let ids: Vec<_> = attributes
+            .iter()
+            .map(|attrs| {
+                let attrs = attrs
+                    .iter()
+                    .map(|(name, value)| Attribute {
+                        name: crate::QualName::new(None, crate::ns!(), (*name).into()),
+                        value: value.to_string(),
+                    })
+                    .collect();
+                mutator.create_element(qual_name!("input"), attrs)
+            })
+            .collect();
+        mutator.append_children(body, &ids);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+        doc.resolve_at_frame_time();
+        (doc, ids)
+    }
+
+    #[test]
+    fn a_placeholder_is_laid_out_and_shown_while_the_value_is_empty() {
+        let (doc, ids) = inputs(&[
+            &[("placeholder", "Email\naddress")],
+            &[
+                ("placeholder", "Email address"),
+                ("value", "me@example.com"),
+            ],
+            &[],
+            &[("placeholder", "")],
+        ]);
+        let data = |i: usize| {
+            doc.nodes[ids[i]]
+                .element_data()
+                .unwrap()
+                .text_input_data()
+                .unwrap()
+        };
+
+        let empty = data(0);
+        let placeholder = empty.placeholder.as_deref().expect("a placeholder");
+        // Line breaks in the attribute are stripped.
+        assert_eq!(placeholder.raw_text(), "Emailaddress");
+        assert!(
+            placeholder.try_layout().is_some(),
+            "laid out with the input"
+        );
+        assert!(empty.placeholder_shown());
+
+        assert!(data(1).placeholder.is_some());
+        assert!(!data(1).placeholder_shown(), "the value hides it");
+
+        assert!(data(2).placeholder.is_none());
+        assert!(data(3).placeholder.is_none(), "an empty attribute is none");
     }
 }
