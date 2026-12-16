@@ -1479,12 +1479,12 @@ impl<'doc> DocumentMutator<'doc> {
         };
 
         // Check cache first
-        if let Some(cached_image) = self.doc.image_cache.get(src.as_str()) {
+        if let Some(cached_image) = self.doc.cached_image(src.as_str()) {
             #[cfg(feature = "tracing")]
             tracing::info!("Loading image {src} from cache");
             let node = &mut self.doc.nodes[target_id];
             node.element_data_mut().unwrap().special_data =
-                SpecialElementData::Image(Box::new(cached_image.clone()));
+                SpecialElementData::Image(Box::new(cached_image));
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
             return;

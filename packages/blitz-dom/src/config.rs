@@ -1,4 +1,4 @@
-use crate::{HtmlParserProvider, UserAgentStylesheet};
+use crate::{HtmlParserProvider, UserAgentStylesheet, node::ImageData};
 #[cfg(feature = "devtools")]
 use blitz_traits::devtools::DevtoolsProvider;
 use blitz_traits::time::Timestamp;
@@ -8,8 +8,85 @@ use blitz_traits::{
     shell::{ShellProvider, Viewport},
 };
 use parley::FontContext;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use style::media_queries::MediaType;
+
+/// Shared cache for decoded images and already-registered `@font-face` rules across
+/// documents or document rebuilds.
+///
+/// Reusing the same decoded [`ImageData`] keeps its `peniko::Blob` ID stable across
+/// documents so renderers (such as Vello's image atlas) do not accumulate duplicate
+/// copies on rebuild, and tracking registered `@font-face` keys prevents unbounded
+/// duplicate registrations into a shared [`FontContext`].
+#[derive(Default)]
+pub struct SharedResourceCache {
+    images: Mutex<HashMap<String, ImageData>>,
+    fonts: Mutex<HashSet<String>>,
+}
+
+impl SharedResourceCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_image(&self, url: &str) -> Option<ImageData> {
+        self.images.lock().ok()?.get(url).cloned()
+    }
+
+    pub fn insert_image(&self, url: String, image: ImageData) {
+        if let Ok(mut map) = self.images.lock() {
+            map.insert(url, image);
+        }
+    }
+
+    /// Marks `key` as registered in the shared font context.
+    ///
+    /// Returns `true` if `key` was newly inserted (caller should register the font),
+    /// or `false` if it was already registered.
+    pub fn mark_font_registered(&self, key: String) -> bool {
+        self.fonts
+            .lock()
+            .map(|mut set| set.insert(key))
+            .unwrap_or(true)
+    }
+
+    pub fn clear_images(&self) {
+        if let Ok(mut map) = self.images.lock() {
+            map.clear();
+        }
+    }
+
+    pub fn clear_fonts(&self) {
+        if let Ok(mut set) = self.fonts.lock() {
+            set.clear();
+        }
+    }
+
+    pub fn clear(&self) {
+        self.clear_images();
+        self.clear_fonts();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_resource_cache_dedups_fonts_and_clears_images() {
+        let cache = SharedResourceCache::new();
+        assert!(cache.mark_font_registered("file:///a.ttf|Plex".into()));
+        assert!(!cache.mark_font_registered("file:///a.ttf|Plex".into()));
+        cache.clear_fonts();
+        assert!(cache.mark_font_registered("file:///a.ttf|Plex".into()));
+
+        cache.insert_image("file:///p1.jpg".into(), ImageData::None);
+        assert!(cache.get_image("file:///p1.jpg").is_some());
+        cache.clear_images();
+        assert!(cache.get_image("file:///p1.jpg").is_none());
+    }
+}
 
 /// Strategy for Stylo's style traversal during `resolve`.
 ///
@@ -50,6 +127,8 @@ pub struct DocumentConfig {
     pub html_parser_provider: Option<Arc<dyn HtmlParserProvider>>,
     /// Parley `FontContext`
     pub font_ctx: Option<FontContext>,
+    /// Optional shared cache for decoded images and registered `@font-face` fonts.
+    pub shared_resources: Option<Arc<SharedResourceCache>>,
     /// The CSS media type used to evaluate `@media` rules.
     /// Defaults to [`MediaType::screen`].
     pub media_type: Option<MediaType>,
@@ -88,6 +167,7 @@ impl Default for DocumentConfig {
             shell_provider: None,
             html_parser_provider: None,
             font_ctx: None,
+            shared_resources: None,
             media_type: None,
             style_threading: StyleThreading::default(),
             incremental: None,

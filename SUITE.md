@@ -9,6 +9,7 @@ of the `suite` branch. `main` follows upstream (DioxusLabs/blitz) unchanged.
 | Commit | What it changes |
 |---|---|
 | `899755c` | Text inputs show their `placeholder` (Chromium's #757575; `::placeholder` styles not yet). |
+| `SharedResourceCache` | Optional `DocumentConfig::shared_resources` to share decoded `ImageData` (and `Blob` IDs) and deduplicate `@font-face` registrations across documents and rebuilds. |
 
 Keep each patch small and on its own commit, so upstream merges stay easy.
 

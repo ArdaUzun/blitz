@@ -19,7 +19,8 @@ use crate::url::DocumentUrl;
 use crate::util::ImageType;
 use crate::{
     DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData, EventDriver,
-    HtmlParserProvider, Node, NodeData, NoopEventHandler, StyleThreading, TextNodeData,
+    HtmlParserProvider, Node, NodeData, NoopEventHandler, SharedResourceCache, StyleThreading,
+    TextNodeData,
 };
 use bitflags::bitflags;
 use blitz_traits::devtools::DevtoolSettings;
@@ -417,6 +418,9 @@ pub struct BaseDocument {
     /// elements without re-fetching from the network.
     pub(crate) image_cache: HashMap<String, ImageData>,
 
+    /// Optional shared cache for decoded images and registered `@font-face` rules.
+    pub(crate) shared_resources: Option<Arc<SharedResourceCache>>,
+
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
     /// Value is a list of (node_id, image_type) pairs waiting for the image.
@@ -595,6 +599,7 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
+            shared_resources: config.shared_resources,
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -746,6 +751,16 @@ impl BaseDocument {
     /// when `&self` would conflict with a held `&mut` borrow on a field.
     pub(crate) fn build_request(&self, url: url::Url) -> Request {
         crate::net::stamped_request(url, self.abort_signal.as_ref())
+    }
+
+    /// Looks up `url` in the per-document cache, then in the optional shared cache.
+    pub(crate) fn cached_image(&mut self, url: &str) -> Option<ImageData> {
+        if let Some(img) = self.image_cache.get(url) {
+            return Some(img.clone());
+        }
+        let shared = self.shared_resources.as_ref()?.get_image(url)?;
+        self.image_cache.insert(url.to_string(), shared.clone());
+        Some(shared)
     }
 
     /// Fetch the image at `url` for `node_id`, unless it is already being fetched,
@@ -1709,6 +1724,19 @@ impl BaseDocument {
                 self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html);
             }
             Resource::Font(bytes, overrides) => {
+                if let Some(shared) = &self.shared_resources {
+                    let src_url = res.resolved_url.as_deref().unwrap_or(&res.request_url);
+                    let key = format!(
+                        "{src_url}|{:?}|{:?}|{:?}|{:?}",
+                        overrides.family_name,
+                        overrides.descriptors.weight,
+                        overrides.descriptors.style,
+                        overrides.descriptors.width,
+                    );
+                    if !shared.mark_font_registered(key) {
+                        return;
+                    }
+                }
                 let font = Blob::new(Arc::new(bytes));
 
                 // Build a `FontInfoOverride` from the `@font-face` descriptors
@@ -1772,6 +1800,9 @@ impl BaseDocument {
         // Cache the image
         self.image_cache
             .insert(request_url.to_string(), image.clone());
+        if let Some(shared) = &self.shared_resources {
+            shared.insert_image(request_url.to_string(), image.clone());
+        }
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {

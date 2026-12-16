@@ -595,13 +595,18 @@ impl BaseDocument {
 
                     // Check cache first
                     let url_str = new_url.as_str();
-                    if let Some(cached_image) = self.image_cache.get(url_str) {
+                    let cached = self.image_cache.get(url_str).cloned().or_else(|| {
+                        let img = self.shared_resources.as_ref()?.get_image(url_str)?;
+                        self.image_cache.insert(url_str.to_string(), img.clone());
+                        Some(img)
+                    });
+                    if let Some(cached_image) = cached {
                         #[cfg(feature = "tracing")]
                         tracing::info!("Loading image {url_str} from cache");
                         Some(ImageResourceData {
                             url: new_url.clone(),
                             status: Status::Ok,
-                            image: cached_image.clone(),
+                            image: cached_image,
                         })
                     } else if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
                         // Image is already being fetched, queue this node
