@@ -1,6 +1,7 @@
 # The suite's Blitz fork
 
-This fork is the Blitz that Arda's app suite uses. The suite pins a commit
+This fork is the Blitz that Arda's app suite uses. An AI coding agent wrote its patches, and they
+had only minimal human review. The suite pins a commit
 of the `suite` branch. `main` follows upstream (DioxusLabs/blitz) unchanged.
 
 ## Our patches (on `suite`)

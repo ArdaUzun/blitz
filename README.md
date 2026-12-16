@@ -1,3 +1,11 @@
+> [!WARNING]
+> **This is a personal fork, not the official Blitz.** The changes on this branch
+> (`suite`) were written by an AI coding agent (LLM) and had only minimal human review.
+> They are made for one app suite's needs and may be wrong or incomplete elsewhere.
+> Our patches are listed in [SUITE.md](SUITE.md). For the real project, use
+> [DioxusLabs/blitz](https://github.com/DioxusLabs/blitz); please don't report this
+> fork's bugs there.
+
 <p>
 <picture >
   <source media="(prefers-color-scheme: dark)" srcset="https://blitz-website.fly.dev/static/blitz-logo-with-text3-white.svg">
