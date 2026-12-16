@@ -1,0 +1,24 @@
+# The suite's Blitz fork
+
+This fork is the Blitz that Arda's app suite uses. The suite pins a commit
+of the `suite` branch. `main` follows upstream (DioxusLabs/blitz) unchanged.
+
+## Our patches (on `suite`)
+
+| Commit | What it changes |
+|---|---|
+| `899755c` | Text inputs show their `placeholder` (Chromium's #757575; `::placeholder` styles not yet). |
+
+Keep each patch small and on its own commit, so upstream merges stay easy.
+
+## Take in upstream's fixes
+
+1. `git fetch upstream`
+2. `git switch suite && git merge upstream/main`
+3. Run `cargo test -p blitz-dom -p blitz-paint`.
+4. Push `suite`, then move the suite's pin to the new commit.
+
+The suite's cargo setup refuses crates published less than 7 days ago. If
+`upstream/main` needs a newer crate, merge an older upstream commit instead.
+
+We don't open pull requests upstream.
