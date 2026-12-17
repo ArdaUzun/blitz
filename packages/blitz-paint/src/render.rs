@@ -29,7 +29,7 @@ use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
 use blitz_traits::events::Point as BlitzPoint;
 
-use style::values::computed::{BorderCornerRadius, ColorOrAuto};
+use style::values::computed::{BorderCornerRadius, BorderSideWidth, BorderStyle, ColorOrAuto};
 use style::{
     properties::{
         ComputedValues, generated::longhands::visibility::computed_value::T as StyloVisibility,
@@ -1596,7 +1596,47 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Ve
         snap_len(frac.x, width * scale),
         snap_len(frac.y, height * scale),
     );
-    let border = insets_from_taffy_rect(layout.border.map(|p| snap_border(p as f64 * scale)));
+    // Taffy rounds the layout to whole CSS px, which can turn a border into 2px on one
+    // side and 1px on the other (at a small scale Stylo stores a 1px border as one
+    // device pixel, about 1.2 CSS px, and the rounding of that differs per side). Take
+    // each width from the computed style; keep the layout's width where it really
+    // differs (collapsed table borders).
+    let s_border = style.get_border();
+    let side = |layout_w: f32, width: &BorderSideWidth, line: BorderStyle| -> f64 {
+        let styled = if line.none_or_hidden() {
+            0.0
+        } else {
+            width.0.to_f32_px()
+        };
+        let w = if (layout_w - styled).abs() < 1.0 {
+            styled
+        } else {
+            layout_w
+        };
+        snap_border(w as f64 * scale)
+    };
+    let border = Insets::new(
+        side(
+            layout.border.left,
+            &s_border.border_left_width,
+            s_border.border_left_style,
+        ),
+        side(
+            layout.border.top,
+            &s_border.border_top_width,
+            s_border.border_top_style,
+        ),
+        side(
+            layout.border.right,
+            &s_border.border_right_width,
+            s_border.border_right_style,
+        ),
+        side(
+            layout.border.bottom,
+            &s_border.border_bottom_width,
+            s_border.border_bottom_style,
+        ),
+    );
     let padding = insets_from_taffy_rect(layout.padding.map(|p| p as f64 * scale));
 
     // Resolve the radii to a length. need to downscale since the radii are in document pixels
@@ -1608,7 +1648,6 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Ve
             y: scale * radius.0.height.0.resolve(resolve_h).px() as f64,
         }
     };
-    let s_border = style.get_border();
     let border_radii = NonUniformRoundedRectRadii {
         top_left: resolve_radii(&s_border.border_top_left_radius),
         top_right: resolve_radii(&s_border.border_top_right_radius),
