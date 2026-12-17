@@ -811,7 +811,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // todo: maybe cache this so we don't need to constantly be figuring it out
         // It is quite a bit of math to calculate during render/traverse
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
-        let frame = create_css_rect(&style, &layout, scale);
+        // Snap the box to device pixels, as browsers do: at a fractional scale its edges
+        // and borders otherwise fall between pixels and antialias unevenly (a 1px border
+        // reads 2px on one side and 1px on the other).
+        let (transform, frac) = snap_translation(transform);
+        let frame = create_css_rect(&style, &layout, scale, frac);
 
         let element = node.element_data().unwrap();
 
@@ -1548,13 +1552,51 @@ fn insets_from_taffy_rect(input: taffy::Rect<f64>) -> Insets {
 }
 
 /// Convert Stylo and Taffy types into Kurbo types
-fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBox {
+/// Rounds a pure translation to whole device pixels. Returns the snapped transform and
+/// the part rounded away (`exact - snapped`), so edges can be snapped from their exact
+/// positions. A transform that rotates, skews or scales is left alone.
+fn snap_translation(transform: Affine) -> (Affine, Vec2) {
+    let [a, b, c, d, e, f] = transform.as_coeffs();
+    let axis_aligned =
+        (a - 1.0).abs() < 1e-9 && b.abs() < 1e-9 && c.abs() < 1e-9 && (d - 1.0).abs() < 1e-9;
+    if !axis_aligned || !e.is_finite() || !f.is_finite() {
+        return (transform, Vec2::ZERO);
+    }
+    let (se, sf) = (e.round(), f.round());
+    (Affine::new([a, b, c, d, se, sf]), Vec2::new(e - se, f - sf))
+}
+
+/// A border width in device pixels: whole pixels, and never thinner than one pixel when
+/// the CSS width is not zero (as browsers draw it).
+fn snap_border(width: f64) -> f64 {
+    if width <= 0.0 {
+        0.0
+    } else {
+        width.round().max(1.0)
+    }
+}
+
+fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Vec2) -> CssBox {
     // Resolve and rescale
     // We have to scale since document pixels are not same same as rendered pixels
     let width: f64 = layout.size.width as f64;
     let height: f64 = layout.size.height as f64;
-    let border_box = Rect::new(0.0, 0.0, width * scale, height * scale);
-    let border = insets_from_taffy_rect(layout.border.map(|p| p as f64 * scale));
+    // The origin sits on a pixel (see `snap_translation`); put the far edges on pixels
+    // too, from where they really are, so neighbouring boxes still meet.
+    let snap_len = |exact_start: f64, len: f64| -> f64 {
+        if len <= 0.0 {
+            0.0
+        } else {
+            ((exact_start + len).round() - exact_start.round()).max(1.0)
+        }
+    };
+    let border_box = Rect::new(
+        0.0,
+        0.0,
+        snap_len(frac.x, width * scale),
+        snap_len(frac.y, height * scale),
+    );
+    let border = insets_from_taffy_rect(layout.border.map(|p| snap_border(p as f64 * scale)));
     let padding = insets_from_taffy_rect(layout.padding.map(|p| p as f64 * scale));
 
     // Resolve the radii to a length. need to downscale since the radii are in document pixels

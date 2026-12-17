@@ -2812,6 +2812,12 @@ impl BaseDocument {
         if changes.contains(DeviceChanges::SCALE) {
             self.invalidate_inline_contexts();
             self.flags.insert(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
+            // Border, outline and column-rule widths snap to device pixels at cascade
+            // time (a 1px border at a 0.4 scale computes to 1 device pixel = 2.5 CSS px),
+            // so a new scale needs a recascade, as browsers restyle on zoom.
+            if let Some(root_id) = self.try_root_element().map(|el| el.id) {
+                self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
+            }
         }
 
         // Color-scheme changes affect values that are resolved at cascade time
