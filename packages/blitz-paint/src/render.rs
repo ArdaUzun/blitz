@@ -422,6 +422,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     text_transform,
                     TextPaintOptions {
                         scale: self.scale,
+                        text_zoom: text_zoom(&layout.layout, self.scale),
                         brush_override: Some(Color::BLACK),
                     },
                     node.id,
@@ -814,8 +815,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Snap the box to device pixels, as browsers do: at a fractional scale its edges
         // and borders otherwise fall between pixels and antialias unevenly (a 1px border
         // reads 2px on one side and 1px on the other).
+        let magnified = self.dom.viewport().is_magnified();
+        // On a magnified page layout left rotated and scaled boxes unsnapped (`layout::snap`).
+        let exact = magnified && !is_translation(transform);
         let (transform, frac) = snap_translation(transform);
-        let frame = create_css_rect(&style, &layout, scale, frac);
+        let frame = create_css_rect(&style, &layout, scale, magnified, exact, frac);
 
         let element = node.element_data().unwrap();
 
@@ -892,9 +896,15 @@ struct ElementCx<'dom, 'a> {
     custom_widget_scene: Option<&'a Scene>,
 }
 
-/// Converts parley BoundingBox into peniko Rect
-fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
-    peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
+/// Converts a parley BoundingBox into a peniko Rect in device pixels
+fn convert_rect(rect: &parley::BoundingBox, text_zoom: f64) -> kurbo::Rect {
+    peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1).scale_from_origin(text_zoom)
+}
+
+/// Device pixels per unit of `layout` when painting at `scale`: 1 unless the page is magnified
+/// (see `Viewport::set_paint_zoom`).
+fn text_zoom(layout: &parley::Layout<blitz_dom::node::TextBrush>, scale: f64) -> f64 {
+    scale / layout.scale() as f64
 }
 
 impl ElementCx<'_, '_> {
@@ -1044,6 +1054,8 @@ impl ElementCx<'_, '_> {
             let transform =
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
+            let text_zoom = text_zoom(&text_layout.layout, self.scale);
+
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
             crate::text::draw_inline_backgrounds(
@@ -1051,6 +1063,7 @@ impl ElementCx<'_, '_> {
                 text_layout.layout.lines(),
                 self.context.dom,
                 transform,
+                text_zoom,
                 self.node.id,
             );
 
@@ -1060,6 +1073,7 @@ impl ElementCx<'_, '_> {
                     scene,
                     &text_layout.layout,
                     transform,
+                    text_zoom,
                     sel_start,
                     sel_end,
                 );
@@ -1074,6 +1088,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
+                    text_zoom,
                     brush_override: None,
                 },
                 self.node.id,
@@ -1107,6 +1122,8 @@ impl ElementCx<'_, '_> {
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
+            let text_zoom = self.scale / input_data.editor.get_scale() as f64;
+
             if self.node.is_focussed() {
                 // Render selection/caret
                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
@@ -1115,11 +1132,11 @@ impl ElementCx<'_, '_> {
                         transform,
                         SELECTION_COLOR,
                         None,
-                        &convert_rect(rect),
+                        &convert_rect(rect, text_zoom),
                         AntiAliasing::Enabled,
                     );
                 }
-                if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
+                if let Some(cursor) = input_data.editor.cursor_geometry(1.5 / text_zoom as f32) {
                     let color = self.style.get_inherited_text().color;
                     let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
                         ColorOrAuto::Auto => color,
@@ -1131,7 +1148,7 @@ impl ElementCx<'_, '_> {
                         transform,
                         caret_color.as_srgb_color(),
                         None,
-                        &convert_rect(&cursor),
+                        &convert_rect(&cursor, text_zoom),
                         AntiAliasing::Enabled,
                     );
                 };
@@ -1155,6 +1172,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
+                    text_zoom,
                     brush_override,
                 },
                 self.node.id,
@@ -1214,6 +1232,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
+                    text_zoom: text_zoom(layout, self.scale),
                     brush_override: None,
                 },
                 self.node.id,
@@ -1557,13 +1576,16 @@ fn insets_from_taffy_rect(input: taffy::Rect<f64>) -> Insets {
 /// positions. A transform that rotates, skews or scales is left alone.
 fn snap_translation(transform: Affine) -> (Affine, Vec2) {
     let [a, b, c, d, e, f] = transform.as_coeffs();
-    let axis_aligned =
-        (a - 1.0).abs() < 1e-9 && b.abs() < 1e-9 && c.abs() < 1e-9 && (d - 1.0).abs() < 1e-9;
-    if !axis_aligned || !e.is_finite() || !f.is_finite() {
+    if !is_translation(transform) || !e.is_finite() || !f.is_finite() {
         return (transform, Vec2::ZERO);
     }
     let (se, sf) = (e.round(), f.round());
     (Affine::new([a, b, c, d, se, sf]), Vec2::new(e - se, f - sf))
+}
+
+fn is_translation(transform: Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    (a - 1.0).abs() < 1e-9 && b.abs() < 1e-9 && c.abs() < 1e-9 && (d - 1.0).abs() < 1e-9
 }
 
 /// A border width in device pixels: whole pixels, and never thinner than one pixel when
@@ -1576,7 +1598,14 @@ fn snap_border(width: f64) -> f64 {
     }
 }
 
-fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Vec2) -> CssBox {
+fn create_css_rect(
+    style: &ComputedValues,
+    layout: &Layout,
+    scale: f64,
+    magnified: bool,
+    exact: bool,
+    frac: Vec2,
+) -> CssBox {
     // Resolve and rescale
     // We have to scale since document pixels are not same same as rendered pixels
     let width: f64 = layout.size.width as f64;
@@ -1586,6 +1615,8 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Ve
     let snap_len = |exact_start: f64, len: f64| -> f64 {
         if len <= 0.0 {
             0.0
+        } else if exact {
+            len
         } else {
             ((exact_start + len).round() - exact_start.round()).max(1.0)
         }
@@ -1608,12 +1639,17 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64, frac: Ve
         } else {
             width.0.to_f32_px()
         };
-        let w = if (layout_w - styled).abs() < 1.0 {
+        // On a magnified page the style has the exact width, and layout the snapped one.
+        let w = if !magnified && (layout_w - styled).abs() < 1.0 {
             styled
         } else {
             layout_w
         };
-        snap_border(w as f64 * scale)
+        if exact {
+            w as f64 * scale
+        } else {
+            snap_border(w as f64 * scale)
+        }
     };
     let border = Insets::new(
         side(

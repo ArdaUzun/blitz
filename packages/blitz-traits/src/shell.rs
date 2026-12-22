@@ -86,6 +86,8 @@ pub struct Viewport {
     pub window_size: (u32, u32),
     pub hidpi_scale: f32,
     pub zoom: f32,
+    /// Magnifies the painted page without laying it out again; see [`Viewport::set_paint_zoom`].
+    pub paint_zoom: Option<f32>,
 }
 
 impl Default for Viewport {
@@ -94,6 +96,7 @@ impl Default for Viewport {
             window_size: (0, 0),
             hidpi_scale: 1.0,
             zoom: 1.0,
+            paint_zoom: None,
             color_scheme: ColorScheme::Light,
         }
     }
@@ -110,6 +113,7 @@ impl Viewport {
             window_size: (physical_width, physical_height),
             hidpi_scale: scale_factor,
             zoom: 1.0,
+            paint_zoom: None,
             color_scheme,
         }
     }
@@ -154,6 +158,25 @@ impl Viewport {
 
     pub fn zoom_mut(&mut self) -> &mut f32 {
         &mut self.zoom
+    }
+
+    /// Show the page magnified by `paint_zoom`, as a design canvas does. Unlike
+    /// [`set_zoom`](Self::set_zoom), which lays the page out for another screen, styles, text and
+    /// layout do not depend on it: only the device pixels that boxes and text are snapped to and
+    /// painted at change. Border widths keep their exact size in the layout, and media queries see
+    /// a very sharp screen. `window_size` stays in the unmagnified pixels.
+    pub fn set_paint_zoom(&mut self, paint_zoom: f32) {
+        self.paint_zoom = Some(paint_zoom);
+    }
+
+    /// The page is laid out for a [paint zoom](Self::set_paint_zoom), whatever its value.
+    pub fn is_magnified(&self) -> bool {
+        self.paint_zoom.is_some()
+    }
+
+    /// The scale to paint at: [`scale`](Self::scale) times the paint zoom.
+    pub fn paint_scale(&self) -> f32 {
+        self.scale() * self.paint_zoom.unwrap_or(1.0)
     }
 }
 

@@ -177,6 +177,7 @@ impl BaseDocument {
                 let mut sub_viewport = sub_doc.viewport_mut();
                 sub_viewport.hidpi_scale = self.viewport.hidpi_scale;
                 sub_viewport.zoom = self.viewport.zoom;
+                sub_viewport.paint_zoom = self.viewport.paint_zoom;
                 sub_viewport.color_scheme = self.viewport.color_scheme;
 
                 let viewport_scale = self.viewport.scale();
@@ -203,7 +204,7 @@ impl BaseDocument {
             return Rect::ZERO;
         }
 
-        let scale = self.viewport.scale_f64();
+        let scale = self.viewport.paint_scale() as f64;
 
         // Anonymous boxes are never skipped: damage marking walks the DOM
         // parent chain, which bypasses them, so a damaged descendant may be

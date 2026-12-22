@@ -20,7 +20,7 @@
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
 //! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
 
-use super::snap::{SnapParent, snap_layout};
+use super::snap::{SnapParent, SnapScale, is_distorted, snap_layout};
 use super::{BlockContext, LayoutPassState, resolve_calc_value};
 use crate::document::BaseDocument;
 use crate::dom_node_id;
@@ -231,7 +231,7 @@ impl LayoutPassState<'_> {
             height: viewport.height.to_f32_px(),
         };
         let root_wm = self.layout_wm_of(dom_node_id(root));
-        let scale = self.viewport.scale();
+        let scale = SnapScale::new(&self.viewport);
         self.physicalise_and_round_inner(root, root_wm, viewport, &SnapParent::ROOT, scale);
     }
 
@@ -241,7 +241,7 @@ impl LayoutPassState<'_> {
         placer_wm: WritingMode,
         placer_size: Size<f32>,
         parent: &SnapParent,
-        scale: f32,
+        scale: SnapScale,
     ) {
         let node = &self.doc.nodes[dom_node_id(node_id)];
         let overflow = node.layout_style().overflow();
@@ -255,9 +255,10 @@ impl LayoutPassState<'_> {
         );
 
         let size = unrounded.size;
-        let (layout, frame) = snap_layout(&unrounded, parent, scale);
+        let distorted = is_distorted(node);
+        let (layout, frame) = snap_layout(&unrounded, parent, scale, distorted);
         let content_box_subpixel_offset =
-            frame.content_box_subpixel_offset(&unrounded, &layout, scale);
+            frame.content_box_subpixel_offset(&unrounded, &layout, scale.paint);
 
         // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
         // this node on a later layout, and only `final_layout` is read downstream.

@@ -2349,9 +2349,12 @@ impl BaseDocument {
             return (None, None);
         }
         let mut scrollbar = None;
-        let hit = self
-            .root_element()
-            .hit_inner(x, y, self.viewport().scale_f64(), &mut scrollbar);
+        let hit = self.root_element().hit_inner(
+            x,
+            y,
+            self.viewport().paint_scale() as f64,
+            &mut scrollbar,
+        );
         (hit, scrollbar)
     }
 
@@ -2793,7 +2796,12 @@ impl BaseDocument {
     /// Apply any pending device changes to the stylist's device, coalescing all
     /// changes since the last flush into a single update of its [`MediaData`](style::device::servo::MediaData).
     pub(crate) fn flush_pending_device_changes(&mut self) {
-        let changes = std::mem::take(&mut self.pending_device_changes);
+        let mut changes = std::mem::take(&mut self.pending_device_changes);
+        if changes.contains(DeviceChanges::PAINT_ZOOM) {
+            // Layout snaps every box again on each resolve; only transforms are kept.
+            self.flags.insert(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
+            changes.remove(DeviceChanges::PAINT_ZOOM);
+        }
         if changes.is_empty() {
             return;
         }

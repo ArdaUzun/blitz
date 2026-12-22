@@ -43,6 +43,9 @@ bitflags! {
         const COLOR_SCHEME = 0b0000_0100;
         /// The media type (e.g. screen/print) changed.
         const MEDIA_TYPE = 0b0000_1000;
+        /// The paint zoom changed. Styles, text and layout stay valid; boxes snap to other
+        /// device pixels, and transforms and scrollable overflow are recomputed.
+        const PAINT_ZOOM = 0b0001_0000;
     }
 }
 
@@ -59,6 +62,12 @@ impl DeviceChanges {
         }
         if old.color_scheme != new.color_scheme {
             changes |= Self::COLOR_SCHEME;
+        }
+        if old.paint_zoom != new.paint_zoom {
+            changes |= Self::PAINT_ZOOM;
+        }
+        if old.is_magnified() != new.is_magnified() {
+            changes |= Self::SCALE;
         }
         changes
     }
@@ -90,7 +99,13 @@ fn document_random_hasher_key() -> (u64, u64) {
 pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> MediaData {
     let (width, height) = viewport.logical_size();
     let viewport_size = euclid::Size2D::new(width, height);
-    let device_pixel_ratio = euclid::Scale::new(viewport.scale());
+    // Stylo rounds border widths down to whole device pixels. A magnified page is painted at any
+    // scale, so it gets Stylo's own precision (1/60 px): layout then snaps the exact widths.
+    let device_pixel_ratio = euclid::Scale::new(if viewport.is_magnified() {
+        60.0
+    } else {
+        viewport.scale()
+    });
     MediaData {
         media_type,
         viewport_size,

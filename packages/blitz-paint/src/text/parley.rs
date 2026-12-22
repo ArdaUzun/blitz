@@ -28,6 +28,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
     transform: Affine,
+    text_zoom: f64,
     inline_root_id: NodeId,
 ) {
     for line in lines {
@@ -55,13 +56,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
                 continue;
             }
 
-            let metrics = glyph_run.run().font_metrics();
-            let x = glyph_run.offset() as f64;
-            let w = glyph_run.advance() as f64;
-            let baseline = glyph_run.baseline() as f64;
-            let y0 = baseline - metrics.ascent as f64;
-            let y1 = baseline + metrics.descent as f64;
-            let rect = Rect::new(x, y0, x + w, y1);
+            let rect = glyph_run_rect(&glyph_run, text_zoom);
 
             scene.fill(
                 Fill::NonZero,
@@ -96,6 +91,9 @@ pub(crate) struct DrawTextContext {
 #[derive(Clone, Copy)]
 pub(crate) struct TextPaintOptions {
     pub scale: f64,
+    /// Device pixels per unit of the text layout: 1, unless the page is painted at another scale
+    /// than its text was laid out at (see `Viewport::set_paint_zoom`).
+    pub text_zoom: f64,
     pub brush_override: Option<Color>,
 }
 
@@ -110,8 +108,10 @@ pub(crate) fn stroke_text<'a>(
 ) {
     let TextPaintOptions {
         scale,
+        text_zoom,
         brush_override,
     } = options;
+    let zoom = text_zoom as f32;
     let DrawTextContext {
         stack,
         path_scratch,
@@ -151,7 +151,7 @@ pub(crate) fn stroke_text<'a>(
             };
             let run = glyph_run.run();
             let font = run.font();
-            let font_size = run.font_size();
+            let font_size = run.font_size() * zoom;
             let metrics = run.font_metrics();
             let style = glyph_run.style();
 
@@ -203,19 +203,19 @@ pub(crate) fn stroke_text<'a>(
             // walked (see `flush_line_decorations`), so mixed font sizes within a box
             // produce a single straight line rather than one stepped segment per run.
             let geometry = DecorationRunGeometry {
-                baseline: glyph_run.baseline(),
-                ascent: metrics.ascent,
-                descent: metrics.descent,
-                underline_offset: metrics.underline_offset,
-                underline_size: metrics.underline_size,
-                strikethrough_size: metrics.strikethrough_size,
+                baseline: device_baseline(glyph_run.baseline(), zoom),
+                ascent: metrics.ascent * zoom,
+                descent: metrics.descent * zoom,
+                underline_offset: metrics.underline_offset * zoom,
+                underline_size: metrics.underline_size * zoom,
+                strikethrough_size: metrics.strikethrough_size * zoom,
                 font: font.clone(),
                 font_size,
                 css_font_size,
             };
             let run_node_id = style.brush.id;
-            let run_x0 = glyph_run.offset() as f64;
-            let run_x1 = run_x0 + glyph_run.advance() as f64;
+            let run_x0 = glyph_run.offset() as f64 * text_zoom;
+            let run_x1 = run_x0 + glyph_run.advance() as f64 * text_zoom;
 
             for entry in stack.iter() {
                 if entry.decoration.is_none() {
@@ -280,7 +280,7 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, zoom);
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -291,7 +291,7 @@ pub(crate) fn stroke_text<'a>(
             deco_boxes,
             win_ascent_ratios,
             inline_root_id,
-            line.metrics().baseline,
+            device_baseline(line.metrics().baseline, zoom),
             None,
         );
         if let Some(composing) = composing {
@@ -302,10 +302,21 @@ pub(crate) fn stroke_text<'a>(
                 std::slice::from_ref(&composing),
                 win_ascent_ratios,
                 inline_root_id,
-                line.metrics().baseline,
+                device_baseline(line.metrics().baseline, zoom),
                 None,
             );
         }
+    }
+}
+
+/// A baseline in device pixels. Text layout puts it on a whole pixel of its own, which magnified
+/// falls between device pixels; the glyphs are snapped to the nearest one, so lines drawn along
+/// the text are too.
+pub(crate) fn device_baseline(baseline: f32, zoom: f32) -> f32 {
+    if zoom == 1.0 {
+        baseline
+    } else {
+        (baseline * zoom).round()
     }
 }
 
@@ -325,9 +336,10 @@ pub(crate) fn draw_glyph_run(
     glyph_run: &GlyphRun<'_, TextBrush>,
     color: Color,
     transform: Affine,
+    zoom: f32,
 ) {
     let run = glyph_run.run();
-    let font_size = run.font_size();
+    let font_size = run.font_size() * zoom;
     // Zero-size text is invisible, but hinting can give its glyphs ink. Fully
     // transparent text is skipped too: backends draw color (emoji) glyphs opaque.
     if font_size <= 0.0 || color.components[3] <= 0.0 {
@@ -362,23 +374,23 @@ pub(crate) fn draw_glyph_run(
         glyph_xform,
         glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
             id: glyph.id as _,
-            x: glyph.x,
-            y: glyph.y,
+            x: glyph.x * zoom,
+            y: glyph.y * zoom,
         }),
         AntiAliasing::Enabled,
     );
 }
 
-/// The layout-space box covered by a glyph run: its advance horizontally and the font's
+/// The box covered by a glyph run, in device pixels: its advance horizontally and the font's
 /// ascent/descent vertically.
-pub(crate) fn glyph_run_rect(glyph_run: &GlyphRun<'_, TextBrush>) -> Rect {
+pub(crate) fn glyph_run_rect(glyph_run: &GlyphRun<'_, TextBrush>, zoom: f64) -> Rect {
     let metrics = glyph_run.run().font_metrics();
     let x0 = glyph_run.offset() as f64;
     let x1 = x0 + glyph_run.advance() as f64;
     let baseline = glyph_run.baseline() as f64;
     let y0 = baseline - metrics.ascent as f64;
     let y1 = baseline + metrics.descent as f64;
-    Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+    Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)).scale_from_origin(zoom)
 }
 
 /// Draw selection highlight rectangles for the given byte range in a layout.
@@ -387,6 +399,7 @@ pub(crate) fn draw_text_selection(
     scene: &mut impl PaintScene,
     layout: &Layout<TextBrush>,
     transform: Affine,
+    text_zoom: f64,
     selection_start: usize,
     selection_end: usize,
 ) {
@@ -395,7 +408,7 @@ pub(crate) fn draw_text_selection(
     let selection = Selection::new(anchor, focus);
 
     selection.geometry_with(layout, |rect, _line_idx| {
-        let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+        let rect = Rect::new(rect.x0, rect.y0, rect.x1, rect.y1).scale_from_origin(text_zoom);
         scene.fill(
             Fill::NonZero,
             transform,

@@ -11,6 +11,7 @@ of the `suite` branch. `main` follows upstream (DioxusLabs/blitz) unchanged.
 | `899755c` | Text inputs show their `placeholder` (Chromium's #757575; `::placeholder` styles not yet). |
 | `SharedResourceCache` | Optional `DocumentConfig::shared_resources` to share decoded `ImageData` (and `Blob` IDs) and deduplicate `@font-face` registrations across documents and rebuilds. |
 | `layout::snap` | Boxes snap to device pixels, not whole CSS px (replaces `taffy::round_layout`), so a child never covers its parent's 1px border at a fractional scale. |
+| `Viewport::set_paint_zoom` | Off by default. Shows a page magnified, as a design canvas does: style, text and layout do not depend on the zoom, only the device pixels that boxes and text are painted at. |
 
 Keep each patch small and on its own commit, so upstream merges stay easy.
 

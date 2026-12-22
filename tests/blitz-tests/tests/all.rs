@@ -71,6 +71,7 @@ mod native_wheel_data;
 mod oof_dynamic_cb;
 mod outset_box_shadow_shape;
 mod overscroll_behavior;
+mod paint_zoom;
 mod paint_order;
 mod paint_tree_bench;
 mod paint_tree_incremental;

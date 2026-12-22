@@ -14,7 +14,9 @@ use style::values::computed::{
 use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
 
 use crate::color::{Color, ToColorColor as _};
-use crate::text::{RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs};
+use crate::text::{
+    RunRecord, TextPaintOptions, device_baseline, draw_glyph_run, glyph_run_rect, glyph_runs,
+};
 
 /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
 /// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
@@ -460,6 +462,7 @@ pub(crate) fn flush_line_decorations(
     let TextPaintOptions {
         scale,
         brush_override,
+        ..
     } = options;
     let (transform, brush_override) = match shadow {
         Some((shadow, _)) => (
@@ -664,8 +667,11 @@ pub(crate) fn draw_line_text_shadows(
     inline_root_id: NodeId,
 ) {
     let line_metrics = line.metrics();
-    let line_baseline = line_metrics.baseline;
-    let line_height = (line_metrics.block_max_coord - line_metrics.block_min_coord) as f64;
+    let zoom = options.text_zoom;
+    let line_baseline = device_baseline(line_metrics.baseline, zoom as f32);
+    let line_top = line_metrics.block_min_coord as f64 * zoom;
+    let line_bottom = line_metrics.block_max_coord as f64 * zoom;
+    let line_height = line_bottom - line_top;
 
     let mut start = 0;
     while start < run_records.len() {
@@ -688,7 +694,7 @@ pub(crate) fn draw_line_text_shadows(
         let batch = || glyph_runs(line).skip(start).take(end - start);
 
         let glyph_bounds = batch()
-            .map(|run| glyph_run_rect(&run))
+            .map(|run| glyph_run_rect(&run, zoom))
             .reduce(|a, b| a.union(b))
             .unwrap_or(Rect::ZERO);
         // Decorations drawn under these runs are shadowed with them, clipped to the runs'
@@ -698,9 +704,9 @@ pub(crate) fn draw_line_text_shadows(
             .any(|acc| acc.max_x > glyph_bounds.x0 && acc.min_x < glyph_bounds.x1);
         let deco_clip = Rect::new(
             glyph_bounds.x0,
-            line_metrics.block_min_coord as f64 - line_height,
+            line_top - line_height,
             glyph_bounds.x1,
-            line_metrics.block_max_coord as f64 + line_height,
+            line_bottom + line_height,
         );
         let batch_bounds = if has_decorations {
             glyph_bounds.union(deco_clip)
@@ -733,7 +739,7 @@ pub(crate) fn draw_line_text_shadows(
 
             let shadow_transform = transform * Affine::translate(shadow.offset);
             for run in batch() {
-                draw_glyph_run(scene, &run, shadow.color, shadow_transform);
+                draw_glyph_run(scene, &run, shadow.color, shadow_transform, zoom as f32);
             }
             if has_decorations {
                 flush_line_decorations(

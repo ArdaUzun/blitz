@@ -1,6 +1,7 @@
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::node::SpecialElementData;
+use blitz_dom::snap_line_width;
 use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
@@ -589,41 +590,61 @@ impl ElementCx<'_, '_> {
         let top = rows.origin() as f64 - border_width.height;
         let bottom = (rows.origin() + rows.span()) as f64 + border_width.height;
 
+        // Where a line starts and ends, in device pixels. On a magnified page the lines are put on
+        // whole pixels, all equally thick, and each is placed from its start, so they still meet.
+        let magnified = self.context.dom.viewport().is_magnified();
+        let start = |edge: f64| {
+            if magnified {
+                (edge * self.scale).round()
+            } else {
+                edge * self.scale
+            }
+        };
+        let end = |edge: f64, width: f64| {
+            if magnified {
+                start(edge - width) + snap_line_width((width * self.scale) as f32) as f64
+            } else {
+                edge * self.scale
+            }
+        };
+        let col_end = |edge: f64| end(edge, border_width.width);
+        let row_end = |edge: f64| end(edge, border_width.height);
+
         let mut fill = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            let shape = Rect::new(x0, y0, x1, y1).scale_from_origin(self.scale);
             scene.fill(
                 Fill::NonZero,
                 self.transform,
                 border_color,
                 None,
-                &shape,
+                &Rect::new(x0, y0, x1, y1),
                 AntiAliasing::Enabled,
             );
         };
 
         // Horizontal borders: the outer edges, then the gutters between adjacent row tracks.
         // The vertical borders are drawn between them so that no corner is painted twice.
+        let (x0, x1) = (start(left), col_end(right));
         if outer_border_style.border_top_style != BorderStyle::Hidden {
-            fill(left, top, right, top + border_width.height);
+            fill(x0, start(top), x1, row_end(top + border_width.height));
         }
         if outer_border_style.border_bottom_style != BorderStyle::Hidden {
-            fill(left, bottom - border_width.height, right, bottom);
+            fill(x0, start(bottom - border_width.height), x1, row_end(bottom));
         }
         for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
-            fill(left, prev.end as f64, right, next.start as f64);
+            fill(x0, start(prev.end as f64), x1, row_end(next.start as f64));
         }
 
         // Vertical borders, one segment per row
         for row in rows.iter() {
-            let (y0, y1) = (row.start as f64, row.end as f64);
+            let (y0, y1) = (row_end(row.start as f64), start(row.end as f64));
             if outer_border_style.border_left_style != BorderStyle::Hidden {
-                fill(left, y0, left + border_width.width, y1);
+                fill(x0, y0, col_end(left + border_width.width), y1);
             }
             if outer_border_style.border_right_style != BorderStyle::Hidden {
-                fill(right - border_width.width, y0, right, y1);
+                fill(start(right - border_width.width), y0, x1, y1);
             }
             for (prev, next) in cols.iter().zip(cols.iter().skip(1)) {
-                fill(prev.end as f64, y0, next.start as f64, y1);
+                fill(start(prev.end as f64), y0, col_end(next.start as f64), y1);
             }
         }
     }
@@ -638,7 +659,10 @@ impl ElementCx<'_, '_> {
         if style.none_or_hidden() {
             return;
         }
-        let width = outline.outline_width.0.to_f64_px() * self.scale;
+        let mut width = outline.outline_width.0.to_f64_px() * self.scale;
+        if self.context.dom.viewport().is_magnified() {
+            width = snap_line_width(width as f32) as f64;
+        }
         if width <= 0.0 {
             return;
         }

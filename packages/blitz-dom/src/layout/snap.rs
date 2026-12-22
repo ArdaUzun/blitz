@@ -4,6 +4,8 @@
 //! whole *device* pixel (0.56 CSS px at a scale of 1.77), so on the CSS px grid a child could be
 //! rounded onto its parent's border and paint over it, depending on the scale and the position.
 
+use crate::Node;
+use blitz_traits::shell::Viewport;
 use taffy::{Layout, Point, Rect, Size};
 #[cfg(not(feature = "writing-mode"))]
 use taffy::{NodeId, RoundTree as _, TraversePartialTree as _};
@@ -11,11 +13,49 @@ use taffy::{NodeId, RoundTree as _, TraversePartialTree as _};
 #[cfg(not(feature = "writing-mode"))]
 use super::LayoutPassState;
 
-/// Positions that land on half a pixel up to float error all round the same way.
+/// Absorbs float error, so equal positions and widths all round the same way.
 const HALF_BIAS: f32 = 1.0 / 256.0;
 
 fn round(value: f32) -> f32 {
     (value + 0.5 + HALF_BIAS).floor()
+}
+
+/// The scale boxes are snapped at.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapScale {
+    /// Device pixels per CSS px.
+    pub(crate) paint: f32,
+    /// The page has a paint zoom (see `Viewport::set_paint_zoom`), so border widths are exact, not
+    /// whole device pixels.
+    magnified: bool,
+}
+
+impl SnapScale {
+    pub(crate) fn new(viewport: &Viewport) -> Self {
+        Self {
+            paint: viewport.paint_scale(),
+            magnified: viewport.is_magnified(),
+        }
+    }
+
+    /// A border width (in device pixels) as whole device pixels.
+    fn border(self, width: f32) -> f32 {
+        if self.magnified {
+            snap_line_width(width)
+        } else {
+            round(width)
+        }
+    }
+}
+
+/// The width a line (a border, an outline, a rule) is painted with, from its exact width in device
+/// pixels: rounded down, but never thinner than one pixel, as browsers draw it.
+pub fn snap_line_width(width: f32) -> f32 {
+    if width <= 0.0 {
+        0.0
+    } else {
+        (width + HALF_BIAS).floor().max(1.0)
+    }
 }
 
 /// A box's edges along one axis, in device pixels: where layout put them and where they snapped.
@@ -55,11 +95,15 @@ pub(crate) struct SnapParent {
     /// The padding box's edges.
     x: Edges,
     y: Edges,
+    /// The box or one around it is rotated or scaled, on a magnified page. Device pixels mean
+    /// nothing in its coordinates, so it and its children keep their exact places and sizes.
+    exact_only: bool,
 }
 
 impl SnapParent {
     /// The parent of the root element's box.
     pub(crate) const ROOT: Self = Self {
+        exact_only: false,
         exact: Point::ZERO,
         snapped: Point::ZERO,
         x: Edges::NONE,
@@ -83,11 +127,22 @@ fn snap_axis(
     len: f32,
     border: (f32, f32),
     padding: (f32, f32),
-    scale: f32,
+    snap: SnapScale,
 ) -> SnappedAxis {
+    let scale = snap.paint;
     let far = start + len;
-    let snapped_start = parent.snap(start, scale);
+    let mut snapped_start = parent.snap(start, scale);
     let mut snapped_end = parent.snap(far, scale);
+    // A magnified 1px box is a drawn line: as thick wherever it falls, like a border. It keeps the
+    // edge it shares with its parent.
+    if snap.magnified && len > 0.0 && len <= scale + HALF_BIAS && len >= 0.5 * scale {
+        let thickness = snap_line_width(len);
+        if snapped_end == parent.snapped.1 && snapped_start != parent.snapped.0 {
+            snapped_start = snapped_end - thickness;
+        } else {
+            snapped_end = snapped_start + thickness;
+        }
+    }
     // A hairline (a 1px rule) stays visible when zoomed out.
     if snapped_end <= snapped_start {
         snapped_end = if len >= 0.5 * scale {
@@ -96,15 +151,30 @@ fn snap_axis(
             snapped_start
         };
     }
-    let border_px = (round(border.0), round(border.1));
+    let border_px = (snap.border(border.0), snap.border(border.1));
+    let padding_px = if snap.magnified {
+        // The painted border can be up to a pixel thinner than the exact one. Padding takes up the
+        // difference, so the content does not move towards the border.
+        let content = (
+            round(start + border.0 + padding.0),
+            round(far - border.1 - padding.1),
+        );
+        let gap = |padding: f32, gap: f32| if padding > 0.0 { gap.max(0.0) } else { 0.0 };
+        (
+            gap(padding.0, content.0 - snapped_start - border_px.0),
+            gap(padding.1, snapped_end - border_px.1 - content.1),
+        )
+    } else {
+        (
+            round(start + padding.0) - round(start),
+            round(far) - round(far - padding.1),
+        )
+    };
     SnappedAxis {
         start: snapped_start,
         end: snapped_end,
         border: border_px,
-        padding: (
-            round(start + padding.0) - round(start),
-            round(far) - round(far - padding.1),
-        ),
+        padding: padding_px,
         inner: Edges {
             exact: (start + border.0, far - border.1),
             snapped: (snapped_start + border_px.0, snapped_end - border_px.1),
@@ -118,12 +188,29 @@ fn snap_axis(
 pub(crate) fn snap_layout(
     unrounded: &Layout,
     parent: &SnapParent,
-    scale: f32,
+    snap: SnapScale,
+    distorted: bool,
 ) -> (Layout, SnapParent) {
+    let scale = snap.paint;
     let pos = Point {
         x: parent.exact.x + unrounded.location.x * scale,
         y: parent.exact.y + unrounded.location.y * scale,
     };
+    if parent.exact_only || (snap.magnified && distorted) {
+        let mut layout = *unrounded;
+        layout.location = Point {
+            x: (pos.x - parent.snapped.x) / scale,
+            y: (pos.y - parent.snapped.y) / scale,
+        };
+        let frame = SnapParent {
+            exact: pos,
+            snapped: pos,
+            x: Edges::NONE,
+            y: Edges::NONE,
+            exact_only: true,
+        };
+        return (layout, frame);
+    }
     let border = unrounded.border.map(|v| v * scale);
     let padding = unrounded.padding.map(|v| v * scale);
     let x = snap_axis(
@@ -132,7 +219,7 @@ pub(crate) fn snap_layout(
         unrounded.size.width * scale,
         (border.left, border.right),
         (padding.left, padding.right),
-        scale,
+        snap,
     );
     let y = snap_axis(
         &parent.y,
@@ -140,7 +227,7 @@ pub(crate) fn snap_layout(
         unrounded.size.height * scale,
         (border.top, border.bottom),
         (padding.top, padding.bottom),
-        scale,
+        snap,
     );
 
     let mut layout = *unrounded;
@@ -195,8 +282,25 @@ pub(crate) fn snap_layout(
         },
         x: x.inner,
         y: y.inner,
+        exact_only: false,
     };
     (layout, frame)
+}
+
+/// Whether the box's own transform does more than move it.
+pub(crate) fn is_distorted(node: &Node) -> bool {
+    let Some(styles) = node.primary_styles() else {
+        return false;
+    };
+    let box_styles = styles.get_box();
+    let reference_box = crate::stylo_to_kurbo::css_transform_reference_box(
+        node.unrounded_layout(),
+        box_styles.transform_box,
+    );
+    crate::resolve_2d_transform(box_styles, reference_box).is_some_and(|transform| {
+        let [a, b, c, d, _, _] = transform.as_coeffs();
+        [a - 1.0, b, c, d - 1.0].iter().any(|v| v.abs() > 1e-9)
+    })
 }
 
 impl SnapParent {
@@ -228,12 +332,14 @@ impl SnapParent {
 impl LayoutPassState<'_> {
     /// Snap every `unrounded_layout` to device pixels into `final_layout`.
     pub(crate) fn snap_layout_tree(&mut self, root: NodeId) {
-        let scale = self.viewport.scale();
+        let scale = SnapScale::new(&self.viewport);
         self.snap_layout_inner(root, &SnapParent::ROOT, scale);
     }
 
-    fn snap_layout_inner(&mut self, node_id: NodeId, parent: &SnapParent, scale: f32) {
-        let (layout, frame) = snap_layout(&self.get_unrounded_layout(node_id), parent, scale);
+    fn snap_layout_inner(&mut self, node_id: NodeId, parent: &SnapParent, scale: SnapScale) {
+        let distorted = is_distorted(&self.doc.nodes[crate::dom_node_id(node_id)]);
+        let unrounded = self.get_unrounded_layout(node_id);
+        let (layout, frame) = snap_layout(&unrounded, parent, scale, distorted);
         self.set_final_layout(node_id, &layout);
         // Out-of-flow children are visited through their containing block, which their
         // `location` is relative to.
